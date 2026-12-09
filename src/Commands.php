@@ -34,13 +34,15 @@ final class Commands
     public static function definitions(int $maxTranslateChars, bool $accountTools = false, bool $admin = false): array
     {
         // The signed-in visitor's own Opensolr account, where the Opensolr API offers it for this chat's index
-        $account = $accountTools ? [
+        // The administrator's entries replace the ones of the same name (array_replace keeps their place in the list)
+        $account = $accountTools ? array_replace([
             'account' => ['/account', 'Your Opensolr plan: its price and limits, the AI requests used this month, and your indexes with the documents, disk and bandwidth each one uses.', '/account'],
             'index' => ['/index <index name>', 'One of your Opensolr Indexes: its disk, bandwidth and documents against your plan\'s limits, its Solr version and server.', '/index my_index'],
             'ingestion' => ['/ingestion <index name> <job id>', 'Your Data Ingestion jobs. Without an index name: every index of your account with its jobs and the errors of the failed ones. With one: that index\'s latest jobs. With an index name and a job id: that job, with what happened to its documents.', '/ingestion my_index'],
             'errors' => ['/errors <index name>', 'The latest errors Solr logged for one of your indexes (kept 7 days): when, on which server, and what happened.', '/errors my_index'],
             'support' => ['/support <words or request number>', 'Your support requests of the last year, newest first, each with whether Opensolr support answered it. With words: only the requests about them. With a request number: that request\'s whole conversation with Opensolr support.', '/support invoice'],
-        ] + ($admin ? [
+        ], $admin ? [
+            'account' => ['/account <email or a part of it>', 'Your Opensolr plan, its limits, the AI requests used this month and your indexes. As the Opensolr administrator: any account, by its email or a part of it (one match is shown, several are listed).', '/account iadb'],
             'user' => ['/user <email>', 'For the Opensolr administrator: one Opensolr user, by email: when they joined and last signed in, the IP they signed up from, whether the account is active, locked or blacklisted, their plan, two-factor sign-in, API use, country, city and company.', '/user name@example.com'],
         ] : []) : [];
         $base = [
@@ -560,7 +562,8 @@ final class Commands
     {
         $params = [];
         $arg = trim($args, " \t\"'`");
-        if ($name === 'user' || (str_contains($arg, '@') && !str_contains(trim($arg), ' '))) {
+        // /account and /user name an account by its email; the Opensolr administrator may give a part of it
+        if (($name === 'user' || $name === 'account') && $arg !== '' || (str_contains($arg, '@') && !str_contains(trim($arg), ' '))) {
             $params['email'] = $arg;
         } elseif ($name === 'support' && preg_match('/^#?(\d{1,10})$/', $arg, $m)) {
             $params['request_id'] = (int) $m[1];
