@@ -54,6 +54,7 @@
     newChat: 'New chat',
     newChatTitle: 'Start a new chat',
     commands: 'Commands',
+    commandsDocs: 'Chat Bot Commands Documentation',
     commandsHint: '(type / for commands)',
     resize: 'Resize the chat: drag, or use the arrow keys',
     resizeTitle: 'Drag to resize',
@@ -217,6 +218,8 @@
     '.dialog:focus{outline:none}',
     '.dhead{display:flex;align-items:center;gap:6px;margin:0 0 8px}',
     '.dtitle{flex:1 1 auto;margin:0;font-size:16px;font-weight:600}',
+    '.dhead.with-link .dtitle{flex:0 0 auto}',
+    '.dlink{flex:1 1 auto;margin-left:8px;font-size:14px;color:var(--osc-accent);text-decoration:underline}',
     '.dbtn{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:1px solid #ffffff00;border-radius:2px;background:#ffffff00;color:#1f1d1a}',
     '.dbtn:hover{border-color:#d9d4cc}',
     '.intro{margin:0 0 12px;color:#4a4540}',
@@ -1934,6 +1937,14 @@
 
   function buildHelp() {
     const d = ui.help = dialog('osc-help', T.commands, false);
+    // The public documentation of the commands, next to the title, in a new tab
+    const head = d.querySelector('.dhead');
+    const docs = el('a', 'dlink', T.commandsDocs);
+    docs.href = 'https://opensolr.com/opensolr-chat-bot-docs/commands';
+    docs.target = '_blank';
+    docs.rel = 'noopener';
+    head.classList.add('with-link');
+    head.insertBefore(docs, head.querySelector('.dtitle').nextSibling);
     d.appendChild(el('p', 'intro', T.helpIntro));
     const list = el('dl', 'cmds');
     cfg.commands.forEach(function (c) {
