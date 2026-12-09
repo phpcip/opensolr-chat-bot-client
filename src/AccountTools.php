@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace Opensolr\ChatBot;
 
 /**
- * The account commands (/account, /index, /ingestion, /errors, /support): offered only when the Opensolr API says this chat's index
- * answers questions about the signed-in visitor's own Opensolr account. They run for that visitor only.
+ * The account commands (/account, /index, /ingestion, /errors, /support, and /user for the Opensolr administrator): offered only
+ * when the Opensolr API says this chat's index has them. They run for the signed-in visitor only.
  */
 final class AccountTools
 {
-    public const COMMANDS = ['account' => 'opensolr_account', 'index' => 'opensolr_index', 'ingestion' => 'opensolr_ingestion', 'errors' => 'opensolr_solr_errors', 'support' => 'opensolr_support_requests'];
+    public const COMMANDS = ['account' => 'opensolr_account', 'index' => 'opensolr_index', 'ingestion' => 'opensolr_ingestion', 'errors' => 'opensolr_solr_errors', 'support' => 'opensolr_support_requests', 'user' => 'opensolr_user'];
     private const CHECK_SECONDS = 3600;
     private const TIMEOUT = 30;
 
@@ -28,6 +28,26 @@ final class AccountTools
         }
         $store->setMeta('account_tools', ($available ? '1' : '0') . ':' . time());
         return $available;
+    }
+
+    /** Whether the signed-in visitor is the Opensolr administrator (who has /user): asked once an hour per visitor, never kept after a failure. */
+    public static function admin(Store $store, OpensolrApi $api, string $email): bool
+    {
+        if ($email === '') {
+            return false;
+        }
+        $key = 'account_admin_' . substr(hash('sha256', strtolower($email)), 0, 32);
+        $kept = explode(':', (string) $store->meta($key));
+        if (count($kept) === 2 && (int) $kept[1] > time() - self::CHECK_SECONDS) {
+            return $kept[0] === '1';
+        }
+        try {
+            $admin = !empty($api->account(['tool' => 'available', 'visitor_email' => $email], self::TIMEOUT)['admin']);
+        } catch (\Throwable $e) {
+            return false;
+        }
+        $store->setMeta($key, ($admin ? '1' : '0') . ':' . time());
+        return $admin;
     }
 
     /**

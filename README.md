@@ -321,7 +321,7 @@ On the pages of a signed-in visitor, the script tag carries the email and its si
 - The identity key is in the "Add to your pages" tab of the admin. Keep it on your server, never in a page. It changes only if the chat's signing secret is replaced.
 - A visitor who is not signed in gets the plain tag, without the two attributes.
 - A visitor is signed in only when the signature is valid for that email. Anything else (no email, no signature, a wrong one) is an anonymous visitor, so nobody can pass for somebody else. The email is kept in lower case, and a conversation that starts anonymous and continues signed in takes the email.
-- The email of a signed-in visitor goes with every question to the Opensolr API. It is used only by the Opensolr indexes that answer questions about the visitor's own Opensolr account; for any other index it changes nothing.
+- The email of a signed-in visitor goes with every question to the Opensolr API. It is used only by the account commands, on the Opensolr indexes that have them; for any other index it changes nothing.
 
 ### Pages made in PHP
 
@@ -409,11 +409,12 @@ When the Opensolr API offers them for the chat's index (today, the Opensolr Assi
 | --- | --- | --- |
 | `/account` | Your Opensolr plan: its price and limits, the AI requests used this month, and your indexes with the documents, disk and bandwidth each one uses. | `/account` |
 | `/index <index name>` | One of your Opensolr Indexes: its disk, bandwidth and documents against your plan's limits, its Solr version and server. | `/index my_index` |
-| `/ingestion <index name>` | Your Data Ingestion jobs. Without an index name: every index of your account with its jobs and the errors of the failed ones. With one: that index's latest jobs. | `/ingestion my_index` |
+| `/ingestion <index name> <job id>` | Your Data Ingestion jobs. Without an index name: every index of your account with its jobs and the errors of the failed ones. With one: that index's latest jobs. With an index name and a job id: that job, with what happened to its documents. | `/ingestion my_index` |
 | `/errors <index name>` | The latest errors Solr logged for one of your indexes (kept 7 days): when, on which server, and what happened. | `/errors my_index` |
-| `/support <words>` | Your support requests of the last year, newest first, each with whether Opensolr support answered it. With words: only the requests about them. | `/support invoice` |
+| `/support <words or request number>` | Your support requests of the last year, newest first, each with whether Opensolr support answered it. With words: only the requests about them. With a request number: that request's whole conversation with Opensolr support. | `/support invoice` |
 
 - The chat asks the Opensolr API once an hour whether its index offers them (`assistant_account`, tool `available`), and lists them in `/config` only then.
+- The assistant never reads the account itself. When a question asks for the visitor's own account data, it answers from the site and then names the command that shows it.
 - The signed-in visitor is the one of [Signed-in visitors](#signed-in-visitors).
 
 ## Captcha and limits

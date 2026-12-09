@@ -95,8 +95,9 @@ final class ChatController
             'question' => $question,
         ];
 
-        $commands = new Commands($this->api(), $this->settings, $ip,
-            str_starts_with($question, '/') && AccountTools::available($this->store, $this->api()), (string) $who['email']);
+        $accountTools = str_starts_with($question, '/') && AccountTools::available($this->store, $this->api());
+        $commands = new Commands($this->api(), $this->settings, $ip, $accountTools, (string) $who['email'],
+            $accountTools && AccountTools::admin($this->store, $this->api(), (string) $who['email']));
         // A text to translate has its own limit, counted on the text alone
         $translation = $commands->translation($question);
         $isCommand = str_starts_with($question, '/');

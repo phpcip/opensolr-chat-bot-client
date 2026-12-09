@@ -22,6 +22,7 @@ final class Commands
         private readonly string $visitorIp,
         private readonly bool $accountTools = false,
         private readonly string $visitorEmail = '',
+        private readonly bool $admin = false,
     ) {
     }
 
@@ -30,16 +31,18 @@ final class Commands
      *
      * @return array<string, array{0: string, 1: string, 2: string}>
      */
-    public static function definitions(int $maxTranslateChars, bool $accountTools = false): array
+    public static function definitions(int $maxTranslateChars, bool $accountTools = false, bool $admin = false): array
     {
         // The signed-in visitor's own Opensolr account, where the Opensolr API offers it for this chat's index
         $account = $accountTools ? [
             'account' => ['/account', 'Your Opensolr plan: its price and limits, the AI requests used this month, and your indexes with the documents, disk and bandwidth each one uses.', '/account'],
             'index' => ['/index <index name>', 'One of your Opensolr Indexes: its disk, bandwidth and documents against your plan\'s limits, its Solr version and server.', '/index my_index'],
-            'ingestion' => ['/ingestion <index name>', 'Your Data Ingestion jobs. Without an index name: every index of your account with its jobs and the errors of the failed ones. With one: that index\'s latest jobs.', '/ingestion my_index'],
+            'ingestion' => ['/ingestion <index name> <job id>', 'Your Data Ingestion jobs. Without an index name: every index of your account with its jobs and the errors of the failed ones. With one: that index\'s latest jobs. With an index name and a job id: that job, with what happened to its documents.', '/ingestion my_index'],
             'errors' => ['/errors <index name>', 'The latest errors Solr logged for one of your indexes (kept 7 days): when, on which server, and what happened.', '/errors my_index'],
-            'support' => ['/support <words>', 'Your support requests of the last year, newest first, each with whether Opensolr support answered it. With words: only the requests about them.', '/support invoice'],
-        ] : [];
+            'support' => ['/support <words or request number>', 'Your support requests of the last year, newest first, each with whether Opensolr support answered it. With words: only the requests about them. With a request number: that request\'s whole conversation with Opensolr support.', '/support invoice'],
+        ] + ($admin ? [
+            'user' => ['/user <email>', 'For the Opensolr administrator: one Opensolr user, by email: when they joined and last signed in, the IP they signed up from, whether the account is active, locked or blacklisted, their plan, two-factor sign-in, API use, country, city and company.', '/user name@example.com'],
+        ] : []) : [];
         $base = [
             'search' => ['/search <words>', 'Searches this site and lists the pages, products and PDF pages that match, each with its link.', '/search robotic lawn mower'],
             'time' => ['/time <place, coordinates or IP address>', 'The local date and time right now at a place, at coordinates or where an IP address is. Without anything after it: your own local time.', '/time Tokyo'],
@@ -63,7 +66,7 @@ final class Commands
      */
     private function commandList(): array
     {
-        return self::definitions($this->settings->int('max_translate_chars'), $this->accountTools);
+        return self::definitions($this->settings->int('max_translate_chars'), $this->accountTools, $this->admin);
     }
 
     /**
@@ -122,7 +125,7 @@ final class Commands
         }
         $name = strtolower($m[1]);
         $name = self::ALIASES[$name] ?? $name;
-        return isset(self::definitions(0, true)[$name]) ? $name : '';
+        return isset(self::definitions(0, true, true)[$name]) ? $name : '';
     }
 
     /**
@@ -557,8 +560,13 @@ final class Commands
     {
         $params = [];
         $arg = trim($args, " \t\"'`");
-        if (str_contains($arg, '@') && !str_contains(trim($arg), ' ')) {
+        if ($name === 'user' || (str_contains($arg, '@') && !str_contains(trim($arg), ' '))) {
             $params['email'] = $arg;
+        } elseif ($name === 'support' && preg_match('/^#?(\d{1,10})$/', $arg, $m)) {
+            $params['request_id'] = (int) $m[1];
+        } elseif ($name === 'ingestion' && preg_match('/^(\S+)\s+([A-Za-z0-9_-]{8,64})$/', $arg, $m)) {
+            $params['index_name'] = $m[1];
+            $params['job_id'] = $m[2];
         } elseif ($arg !== '') {
             $params[$name === 'support' ? 'words' : 'index_name'] = $arg;
         }
@@ -572,6 +580,7 @@ final class Commands
             'ingestion' => self::ingestionText($data),
             'errors' => self::errorsText($data),
             'support' => self::supportText($data),
+            'user' => self::userText($data),
         };
     }
 
@@ -673,6 +682,17 @@ final class Commands
     /** @param array<mixed> $d */
     private static function supportText(array $d): string
     {
+        // One request: its whole conversation with Opensolr support
+        if (isset($d['messages'])) {
+            $lines = ['**Request ' . (int) ($d['request_id'] ?? 0) . ': ' . self::clean($d['subject'] ?? '') . '** · opened ' . self::clean($d['opened'] ?? '')
+                . ' · ' . self::clean($d['status'] ?? ''), ''];
+            foreach ((array) $d['messages'] as $m) {
+                $lines[] = '**' . self::clean($m['from'] ?? '') . '**, ' . self::clean($m['date'] ?? '') . ':';
+                $lines[] = trim(str_replace(['[', ']', '`', '*'], ['(', ')', "'", ''], (string) ($m['text'] ?? '')));
+                $lines[] = '';
+            }
+            return trim(implode("\n", $lines));
+        }
         $list = (array) ($d['matching'] ?? []);
         if (!$list) {
             return 'You have no support requests in the last year. Write to us on https://opensolr.com/contact or at help@opensolr.com.';
@@ -683,14 +703,27 @@ final class Commands
             $lines[] = '';
         }
         foreach ($list as $r) {
-            $lines[] = '- **' . self::clean($r['subject'] ?? '') . '** · opened ' . self::clean($r['opened'] ?? '') . ' · ' . self::clean($r['status'] ?? '');
+            $lines[] = '- **' . (isset($r['request_id']) ? 'Request ' . (int) $r['request_id'] . ': ' : '') . self::clean($r['subject'] ?? '') . '** · opened ' . self::clean($r['opened'] ?? '') . ' · ' . self::clean($r['status'] ?? '');
             $last = (array) ($r['last_message'] ?? []);
             if ($last) {
                 $lines[] = '  Last, ' . self::clean($last['date'] ?? '') . ', from ' . self::clean($last['from'] ?? '') . ': ' . mb_substr(self::clean($last['text'] ?? ''), 0, 240);
             }
         }
         $lines[] = '';
-        $lines[] = 'Ask the assistant about any of them for the whole thread.';
+        $lines[] = 'Write `/support` and a request number for its whole conversation, for example `/support ' . (int) ($list[0]['request_id'] ?? 1) . '`.';
+        return implode("\n", $lines);
+    }
+
+    /** @param array<mixed> $d */
+    private static function userText(array $d): string
+    {
+        $lines = ['**' . self::clean($d['email'] ?? '') . '**' . (($d['name'] ?? '') !== '' ? ' · ' . self::clean($d['name']) : ''), ''];
+        foreach ($d as $k => $v) {
+            if ($k === 'email' || $k === 'name' || !is_scalar($v) || $v === '') {
+                continue;
+            }
+            $lines[] = '- ' . ucfirst(str_replace('_', ' ', (string) $k)) . ': ' . (is_bool($v) ? self::yes($v) : self::clean($v));
+        }
         return implode("\n", $lines);
     }
 
