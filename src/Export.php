@@ -28,7 +28,7 @@ final class Export
     /**
      * The conversation of a request body: [turns, page, time], or the reason it cannot be exported.
      *
-     * @return array{0: list<array{q: string, a: string, sources: list<array{title: string, url: string}>, note: string}>, 1: string, 2: string}|string
+     * @return array{0: list<array{q: string, a: array{0: string, 1: string}, sources: list<array{title: string, url: string}>, note: string}>, 1: string, 2: string}|string
      */
     public static function read(mixed $data): array|string
     {
@@ -110,12 +110,15 @@ final class Export
 
     /**
      * The HTML of an answer cut down to the tags the widget draws: links only to http(s) addresses, no attribute but a
-     * few known ones, no image, no style but a table cell's alignment.
+     * few known ones, no image, no style but a table cell's alignment. Its first block apart from the rest, so that the
+     * page keeps it with the label above it.
+     *
+     * @return array{0: string, 1: string}
      */
-    private static function clean(string $html): string
+    private static function clean(string $html): array
     {
         if (trim($html) === '') {
-            return '';
+            return ['', ''];
         }
         $doc = new \DOMDocument();
         $prev = libxml_use_internal_errors(true);
@@ -124,14 +127,22 @@ final class Export
         libxml_use_internal_errors($prev);
         $root = $doc->getElementById('osc-export');
         if ($root === null) {
-            return '';
+            return ['', ''];
         }
         self::walk($root);
-        $out = '';
+        $first = '';
+        $rest = '';
         foreach (iterator_to_array($root->childNodes) as $n) {
-            $out .= $doc->saveHTML($n);
+            if ($first === '' && $n instanceof \DOMText && trim($n->textContent) === '') {
+                continue;
+            }
+            if ($first === '') {
+                $first = (string) $doc->saveHTML($n);
+            } else {
+                $rest .= $doc->saveHTML($n);
+            }
         }
-        return $out;
+        return [$first, $rest];
     }
 
     private static function walk(\DOMNode $node): void
@@ -195,7 +206,7 @@ final class Export
      * The whole page. A PDF gets the fonts of its server; an HTML file gets Space Grotesk from Google Fonts (the system
      * font where it cannot load) and a policy that lets it run nothing and load nothing else.
      *
-     * @param list<array{q: string, a: string, sources: list<array{title: string, url: string}>, note: string}> $turns
+     * @param list<array{q: string, a: array{0: string, 1: string}, sources: list<array{title: string, url: string}>, note: string}> $turns
      */
     public static function document(string $title, array $turns, string $page, string $time, bool $pdf): string
     {
@@ -238,22 +249,27 @@ final class Export
         foreach ($turns as $i => $t) {
             $out .= '<div class="turn"><div class="num">' . str_pad((string) ($i + 1), 2, '0', STR_PAD_LEFT) . '</div>'
                 . '<div class="q"><div class="who">You</div><div class="qt" dir="auto">' . $h($t['q']) . '</div></div>'
-                . '<div class="a"><div class="who acc">' . $h($title) . '</div>';
-            if ($t['a'] !== '') {
-                $out .= '<div class="md" dir="auto">' . $t['a'] . '</div>';
+                . '<div class="a">';
+            // Each label stays on the page of what comes first under it
+            $label = '<div class="who acc">' . $h($title) . '</div>';
+            $note = $t['note'] !== '' ? '<p class="note">' . $h($t['note']) . '</p>' : '';
+            if ($t['a'][0] !== '') {
+                $out .= '<div class="lead">' . $label . '<div class="md" dir="auto">' . $t['a'][0] . '</div></div>'
+                    . ($t['a'][1] !== '' ? '<div class="md md-rest" dir="auto">' . $t['a'][1] . '</div>' : '');
+            } else {
+                $out .= '<div class="lead">' . $label . $note . '</div>';
+                $note = '';
             }
             if ($t['sources'] !== []) {
-                $out .= '<div class="src"><div class="who">Sources</div>';
+                $out .= '<div class="src">';
                 foreach ($t['sources'] as $n => $s) {
-                    $out .= '<div class="s"><span class="sn">' . ($n + 1) . '</span><a href="' . $h($s['url']) . '">' . $h($s['title']) . '</a>'
+                    $row = '<div class="s"><span class="sn">' . ($n + 1) . '</span><a href="' . $h($s['url']) . '">' . $h($s['title']) . '</a>'
                         . '<div class="su">' . $h(self::shortUrl($s['url'])) . '</div></div>';
+                    $out .= $n === 0 ? '<div class="lead"><div class="who">Sources</div>' . $row . '</div>' : $row;
                 }
                 $out .= '</div>';
             }
-            if ($t['note'] !== '') {
-                $out .= '<p class="note">' . $h($t['note']) . '</p>';
-            }
-            $out .= '</div></div>';
+            $out .= $note . '</div></div>';
         }
         $out .= '</div>';
 
@@ -277,7 +293,9 @@ final class Export
             '--footer-font-name', 'Space Grotesk Light', '--footer-font-size', '10', '--footer-spacing', '6',
             '--footer-left', ($footer !== '' ? $footer . '  ·  ' : '') . 'Opensolr', '--footer-right', '[page] / [topage]',
             '--title', $footer !== '' ? $footer : 'Chat transcript', '-', '-'];
-        $p = @proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        // A UTF-8 locale, or the program reads the title of the page footer as ASCII
+        $env = array_merge(getenv(), ['LANG' => 'C.UTF-8', 'LC_ALL' => 'C.UTF-8']);
+        $p = @proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $env);
         if (!is_resource($p)) {
             return null;
         }
@@ -409,7 +427,8 @@ final class Export
             '.num{position:absolute;left:0;top:26px;font-size:32px;font-weight:700;line-height:1;letter-spacing:-1px;color:#c05520}',
             '.who{margin:0 0 6px;font-size:14px;font-weight:700;letter-spacing:1.4px;text-transform:uppercase;color:#64748b;page-break-after:avoid}',
             '.who.acc{color:#c05520}',
-            '.q{page-break-inside:avoid}',
+            '.q,.lead{page-break-inside:avoid}',
+            '.md-rest{margin-top:12px}',
             '.qt{font-size:20px;font-weight:600;line-height:1.45;color:#0f172a;white-space:pre-wrap;word-wrap:break-word}',
             '.a{margin-top:20px;padding:2px 0 2px 20px;border-left:2px solid #c05520}',
             '.md{font-size:15px;line-height:1.7;color:#1e293b;word-wrap:break-word}',
