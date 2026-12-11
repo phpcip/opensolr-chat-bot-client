@@ -22,6 +22,9 @@
   const STALL_MS = 45000;
   const TOTAL_MS = 180000;
   const REQUEST_MS = 20000;
+  const EXPORT_MS = 90000;
+  // An export's request body, under the 4 MiB its server takes
+  const EXPORT_MAX = 4000000;
   const Z = 1999999000;
   const NS = 'http://www.w3.org/2000/svg';
   const TERMINAL = { done: true, error: true, captcha: true, limit: true };
@@ -41,6 +44,9 @@
     plus: ['M12 5v14', 'M5 12h14'],
     help: ['M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z', 'M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6', 'M12 17h.01'],
     send: ['M5 12h14', 'M13 6l6 6-6 6'],
+    save: ['M12 4v11', 'M7 10l5 5 5-5', 'M5 20h14'],
+    pdf: ['M14 3H6v18h12V7z', 'M14 3v4h4', 'M9 13h6', 'M9 17h6'],
+    html: ['M9 8l-4 4 4 4', 'M15 8l4 4-4 4'],
     stop: ['M7 7h10v10H7z'],
     back: ['M15 6l-6 6 6 6'],
     grip: ['M4 10V4h6', 'M4 4l7 7', 'M20 14v6h-6', 'M20 20l-7-7'],
@@ -102,7 +108,15 @@
     capRetry: 'Try again',
     capCancel: 'Cancel',
     rateGood: 'Good answer',
-    rateBad: 'Bad answer'
+    rateBad: 'Bad answer',
+    exportChat: 'Export the chat',
+    exportEmpty: 'Ask a question first, then export the chat',
+    exportPdf: 'Export as PDF',
+    exportHtml: 'Export as HTML',
+    exportingPdf: 'Making the PDF of this chat\u2026',
+    exportingHtml: 'Making the HTML file of this chat\u2026',
+    exportFailed: 'The chat could not be exported. Please try again.',
+    exportTooLong: 'This chat is too long to export.'
   };
 
   const CSS = [
@@ -131,6 +145,12 @@
     '.hbtn{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:34px;height:34px;padding:0 8px;border:1px solid #ffffff00;border-radius:2px;background:#ffffff00;color:#ffffff;font-size:14px;font-weight:600;line-height:1;white-space:nowrap}',
     '.hbtn:hover:not(:disabled),.hbtn:focus-visible{border-color:#ffffff}',
     '.hbtn.new{border-color:#ffffff99}',
+    '.hbtn[aria-expanded="true"]{border-color:#ffffff;background:#ffffff26}',
+    '.xmenu{position:absolute;top:calc(100% + 6px);right:8px;z-index:4;display:flex;flex-direction:column;min-width:220px;padding:6px;border:1px solid #d9d4cc;border-radius:2px;background:#ffffff;color:#1f1d1a;font-size:15px;line-height:1.3}',
+    '.xmenu :focus-visible{outline-color:var(--osc-accent)}',
+    '.xitem{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border:1px solid #ffffff00;border-radius:2px;background:#ffffff;color:#1f1d1a;font-weight:600;text-align:left;white-space:nowrap}',
+    '.xitem svg{color:var(--osc-accent)}',
+    '.xitem:hover:not(:disabled),.xitem:focus-visible{border-color:var(--osc-accent);background:#f7f5f2}',
     '.grip{position:absolute;top:3px;left:3px;display:flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:2px;background:#ffffff00;color:#ffffff;cursor:nwse-resize;touch-action:none}',
     '.body{position:relative;flex:1 1 auto;display:flex;flex-direction:column;min-height:0;background:#ffffff}',
     '.log{flex:1 1 auto;display:flex;flex-direction:column;gap:10px;min-height:0;padding:14px;overflow-y:auto;overscroll-behavior:contain;background:#f7f5f2}',
@@ -199,6 +219,8 @@
     '.md del{color:#4a4540}',
     '.foot{position:relative;flex:0 0 auto;padding:10px;border-top:1px solid #e5e1da;background:#ffffff}',
     '.notice{margin:0 0 8px;color:#b42318;font-size:14px}',
+    '.notice.info{display:flex;align-items:center;gap:10px;color:#4a4540;font-style:italic}',
+    '.notice.info::before{content:"";flex:0 0 auto;width:8px;height:8px;border-radius:2px;background:var(--osc-accent);animation:osc-pulse 1s ease-in-out infinite}',
     '.form{display:flex;align-items:flex-end;gap:8px;margin:0}',
     '.input{flex:1 1 auto;display:block;min-width:0;height:44px;min-height:44px;max-height:160px;padding:9px 10px;border:1px solid #d9d4cc;border-radius:2px;background:#ffffff;color:#1f1d1a;font-size:15px;line-height:24px;resize:none;overflow-y:auto}',
     '.input:focus{outline:none;border-color:var(--osc-accent)}',
@@ -280,6 +302,7 @@
   let cap = null;
   let recaptcha = null;
   let frame = 0;
+  let exporting = false;
 
   ready(function () { start(0); });
 
@@ -483,7 +506,9 @@
       captcha: captcha.required === true,
       siteKey: str(captcha.site_key),
       commands: commands,
-      languages: languages
+      languages: languages,
+      exportHtml: !!(c.export && c.export.html === true),
+      exportPdf: !!(c.export && c.export.pdf === true)
     };
   }
 
@@ -608,6 +633,9 @@
       ui.helpButton.appendChild(icon(ICON.help, 20));
       ui.helpButton.addEventListener('click', toggleHelp);
       head.appendChild(ui.helpButton);
+    }
+    if (cfg.exportHtml || cfg.exportPdf) {
+      buildExport(head);
     }
     ui.newChat = button('hbtn new');
     ui.newChat.title = T.newChatTitle;
@@ -806,6 +834,10 @@
       return;
     }
     e.preventDefault();
+    if (ui.exportMenu && !ui.exportMenu.hidden) {
+      closeExport(true);
+      return;
+    }
     if (ui.codes && !ui.codes.hidden) {
       if (e.target === ui.filter && ui.filter.value) {
         ui.filter.value = '';
@@ -860,6 +892,7 @@
     }
     hideMenu();
     closeDialogs(false);
+    closeExport(false);
     ui.panel.hidden = true;
     ui.launcher.hidden = false;
     ui.launcher.setAttribute('aria-expanded', 'false');
@@ -956,9 +989,10 @@
       : cfg.placeholder + (cfg.commands.length ? ' ' + T.commandsHint : '');
   }
 
-  function notice(text) {
+  function notice(text, info) {
     ui.notice.textContent = text;
     ui.notice.hidden = !text;
+    ui.notice.classList.toggle('info', !!(text && info));
   }
 
   function setValue(v) {
@@ -1014,6 +1048,7 @@
     ui.send.disabled = on;
     setStop(false);
     ui.newChat.disabled = on;
+    updateExport();
     ui.log.setAttribute('aria-busy', on ? 'true' : 'false');
     clearTimeout(failsafe);
     if (on) {
@@ -1104,6 +1139,7 @@
   }
 
   function renderAll() {
+    updateExport();
     ui.log.textContent = '';
     if (cfg.greeting) {
       ui.log.appendChild(bubbleBot(cfg.greeting, ''));
@@ -1209,25 +1245,36 @@
   const SOURCES = /^\s*(?:\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)\s*(?:·\s*)?)+$/;
   const SOURCE = /\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g;
 
-  function sources(text) {
+  function sourceLinks(text) {
     const at = text.lastIndexOf('\n\n');
     const tail = at === -1 ? '' : text.slice(at + 2);
     if (tail === '' || !SOURCES.test(tail)) {
       return null;
     }
-    const box = el('div', 'md-sources');
+    const links = [];
     let m;
     SOURCE.lastIndex = 0;
     while ((m = SOURCE.exec(tail)) !== null) {
       const url = safeUrl(m[2]);
-      if (!url) {
-        continue;
+      if (url) {
+        links.push({ title: m[1], url: url });
       }
-      const a = anchor(url);
-      a.textContent = m[1];
-      box.appendChild(a);
     }
-    return box.childNodes.length ? { body: text.slice(0, at), box: box } : null;
+    return links.length ? { body: text.slice(0, at), links: links } : null;
+  }
+
+  function sources(text) {
+    const src = sourceLinks(text);
+    if (!src) {
+      return null;
+    }
+    const box = el('div', 'md-sources');
+    src.links.forEach(function (l) {
+      const a = anchor(l.url);
+      a.textContent = l.title;
+      box.appendChild(a);
+    });
+    return { body: src.body, box: box };
   }
 
   // Every link of an answer is a pill: its text cut to the pill, the whole of it in the tooltip
@@ -2031,6 +2078,212 @@
       none.hidden = shown > 0;
     });
     ui.body.appendChild(d);
+  }
+
+  // The Export button of the header and its menu: a PDF when the chat's server can make one, and an HTML file
+  function buildExport(head) {
+    const b = ui.exportButton = button('hbtn', T.exportChat);
+    b.title = T.exportChat;
+    b.setAttribute('aria-haspopup', 'menu');
+    b.setAttribute('aria-expanded', 'false');
+    b.setAttribute('aria-controls', 'osc-export');
+    b.appendChild(icon(ICON.save, 20));
+    b.addEventListener('click', toggleExport);
+    head.appendChild(b);
+    const m = ui.exportMenu = el('div', 'xmenu');
+    m.id = 'osc-export';
+    m.setAttribute('role', 'menu');
+    m.setAttribute('aria-label', T.exportChat);
+    m.hidden = true;
+    [['pdf', cfg.exportPdf, T.exportPdf], ['html', cfg.exportHtml, T.exportHtml]].forEach(function (f) {
+      if (!f[1]) {
+        return;
+      }
+      const item = button('xitem');
+      item.setAttribute('role', 'menuitem');
+      item.appendChild(icon(ICON[f[0]], 18));
+      item.appendChild(el('span', null, f[2]));
+      item.addEventListener('click', function () { exportChat(f[0]); });
+      m.appendChild(item);
+    });
+    m.addEventListener('keydown', function (e) {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') {
+        return;
+      }
+      const items = Array.prototype.slice.call(m.querySelectorAll('.xitem'));
+      const at = items.indexOf(root.activeElement);
+      const down = e.key === 'ArrowDown';
+      const next = at === -1 ? items[down ? 0 : items.length - 1] : items[(at + (down ? 1 : items.length - 1)) % items.length];
+      if (next) {
+        e.preventDefault();
+        next.focus();
+      }
+    });
+    m.addEventListener('focusout', function (e) {
+      const to = e.relatedTarget;
+      if (to && to !== b && !m.contains(to)) {
+        closeExport(false);
+      }
+    });
+    head.appendChild(m);
+    window.addEventListener('pointerdown', function (e) {
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      if (!m.hidden && path.indexOf(m) === -1 && path.indexOf(b) === -1) {
+        closeExport(false);
+      }
+    }, true);
+  }
+
+  function toggleExport() {
+    if (!ui.exportMenu.hidden) {
+      closeExport(true);
+      return;
+    }
+    if (busy || exporting || !exportable()) {
+      return;
+    }
+    hideMenu();
+    closeDialogs(false);
+    ui.exportMenu.hidden = false;
+    ui.exportButton.setAttribute('aria-expanded', 'true');
+    const first = ui.exportMenu.querySelector('.xitem');
+    if (first) {
+      first.focus();
+    }
+  }
+
+  function closeExport(focusBack) {
+    if (!ui.exportMenu || ui.exportMenu.hidden) {
+      return;
+    }
+    ui.exportMenu.hidden = true;
+    ui.exportButton.setAttribute('aria-expanded', 'false');
+    if (focusBack) {
+      ui.exportButton.focus();
+    }
+  }
+
+  function exportable() {
+    return conv.messages.some(function (m) { return m.role === 'user'; });
+  }
+
+  // The Export button works while there is a question to export and nothing is being written or exported
+  function updateExport() {
+    if (!ui.exportButton) {
+      return;
+    }
+    const any = exportable();
+    const off = busy || exporting || !any;
+    ui.exportButton.disabled = off;
+    ui.exportButton.title = any ? T.exportChat : T.exportEmpty;
+    if (off) {
+      closeExport(false);
+    }
+  }
+
+  // The conversation as the server takes it: each question with its answer as the chat drew it, its sources and its note
+  function exportTurns() {
+    const turns = [];
+    const m = conv.messages;
+    for (let i = 0; i < m.length; i++) {
+      if (m[i].role !== 'user') {
+        continue;
+      }
+      const turn = { q: m[i].content, a: '', sources: [], note: '' };
+      const next = m[i + 1];
+      if (next && next.role === 'assistant') {
+        const src = next.content ? sourceLinks(next.content) : null;
+        const body = src ? src.body : next.content;
+        if (body) {
+          const box = el('div');
+          try {
+            box.appendChild(markdown(body));
+          }
+          catch (e) {
+            box.textContent = body;
+          }
+          turn.a = box.innerHTML;
+        }
+        turn.sources = src ? src.links : [];
+        turn.note = next.error || '';
+        i++;
+      }
+      else {
+        turn.note = T.noAnswer;
+      }
+      turns.push(turn);
+    }
+    return turns;
+  }
+
+  function stamp(d) {
+    function two(n) {
+      return (n < 10 ? '0' : '') + n;
+    }
+    return two(d.getMonth() + 1) + '/' + two(d.getDate()) + '/' + d.getFullYear() + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds());
+  }
+
+  function exportName(time, ext) {
+    const t = cfg.title.replace(/[^\p{L}\p{N} ._()-]+/gu, ' ').replace(/\s+/g, ' ').replace(/^[ .]+|[ .]+$/g, '').slice(0, 80);
+    return (t || 'Chat') + ' ' + time.replace(/[\/:]/g, '-') + '.' + ext;
+  }
+
+  function exportChat(format) {
+    closeExport(true);
+    if (busy || exporting) {
+      return;
+    }
+    const turns = exportTurns();
+    if (!turns.length) {
+      return;
+    }
+    const time = stamp(new Date());
+    const body = JSON.stringify({ format: format, turns: turns, page: window.location.origin + window.location.pathname, time: time });
+    if (new Blob([body]).size > EXPORT_MAX) {
+      notice(T.exportTooLong);
+      return;
+    }
+    exporting = true;
+    updateExport();
+    notice(format === 'pdf' ? T.exportingPdf : T.exportingHtml, true);
+    const want = format === 'pdf' ? 'application/pdf' : 'text/html';
+    const ctrl = new AbortController();
+    const timer = setTimeout(function () { ctrl.abort(); }, EXPORT_MS);
+    fetch(BASE + '/export', {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: ctrl.signal,
+      headers: { 'Content-Type': 'application/json', Accept: want }, body: body
+    }).then(function (r) {
+      if (!r.ok) {
+        return r.json().catch(function () { return null; }).then(function (d) {
+          throw { exportError: d && typeof d.error === 'string' ? clip(d.error) : T.exportFailed };
+        });
+      }
+      return r.blob();
+    }).then(function (blob) {
+      if (!blob || !blob.size || String(blob.type).toLowerCase().indexOf(want) !== 0) {
+        throw { exportError: T.exportFailed };
+      }
+      saveFile(blob, exportName(time, format));
+      notice('');
+    }).catch(function (e) {
+      notice(e && typeof e.exportError === 'string' && e.exportError ? e.exportError : T.exportFailed);
+    }).finally(function () {
+      clearTimeout(timer);
+      exporting = false;
+      updateExport();
+    });
+  }
+
+  function saveFile(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = el('a');
+    a.href = url;
+    a.download = name;
+    a.hidden = true;
+    ui.root.appendChild(a);
+    a.click();
+    ui.root.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
   }
 
   function useExample(text) {

@@ -14,6 +14,7 @@ final class PublicRoutes
 {
     private const CAPTCHA_BODY_MAX = 16384;
     private const REPORT_BODY_MAX = 8192;
+    private const EXPORTS_PER_MINUTE = 6;
 
     public function __construct(private readonly Request $request)
     {
@@ -47,7 +48,7 @@ final class PublicRoutes
         }
     }
 
-    public function config(Settings $settings, Logo $logo, bool $accountTools = false): void
+    public function config(Settings $settings, Logo $logo, bool $accountTools = false, bool $pdf = false): void
     {
         $commands = [];
         foreach (Commands::definitions($settings->int('max_translate_chars'), $accountTools) as $name => [$usage, $description, $example]) {
@@ -67,7 +68,80 @@ final class PublicRoutes
             'captcha' => ['required' => $required, 'site_key' => $required ? $settings->str('captcha_site_key') : ''],
             'commands' => $commands,
             'languages' => Languages::all(),
+            'export' => ['html' => true, 'pdf' => $pdf],
         ]);
+    }
+
+    /**
+     * POST /export {format, turns, page, time}: the conversation as an HTML file or a PDF, under the Opensolr letterhead.
+     * A few per visitor a minute, one at a time.
+     *
+     * @param list<string>|null $hosts the allowed domains of a hosted chat, null for a chat on its own site
+     */
+    public function export(Settings $settings, Limits $limits, ?array $hosts, string $wkhtmltopdf): void
+    {
+        if (!$this->request->isJson() || !$this->request->originAllowed($hosts)) {
+            Response::json(403, ['error' => 'This chat can be exported only from its own site.']);
+            return;
+        }
+        $body = $this->request->body(Export::BODY_MAX);
+        if ($body === null) {
+            Response::json(413, ['error' => 'The conversation is too long to export.']);
+            return;
+        }
+        $data = json_decode($body, true, 16);
+        $format = is_array($data) ? ($data['format'] ?? '') : '';
+        if ($format !== 'html' && $format !== 'pdf') {
+            Response::json(400, ['error' => 'The conversation could not be read.']);
+            return;
+        }
+        $read = Export::read($data);
+        if (is_string($read)) {
+            Response::json(400, ['error' => $read]);
+            return;
+        }
+        $key = $limits->key('export', $this->request->clientIp());
+        if ($limits->visitorQuestions($key, 60) >= self::EXPORTS_PER_MINUTE) {
+            Response::json(429, ['error' => 'Too many exports right now. Please try again in a minute.']);
+            return;
+        }
+        $lock = $limits->acquire($key);
+        if ($lock === null) {
+            Response::json(429, ['error' => 'An export is already being made. Please wait for it.']);
+            return;
+        }
+        try {
+            $limits->register($key, null);
+            [$turns, $page, $time] = $read;
+            $title = $settings->str('title');
+            $pdf = $format === 'pdf';
+            $html = Export::document($title, $turns, $page, $time, $pdf);
+            if (!$pdf) {
+                Response::send(200, $html, self::download('text/html; charset=utf-8', Export::fileName($title, $time, 'html')));
+                return;
+            }
+            @set_time_limit(90);
+            $file = Export::pdf($html, $wkhtmltopdf, $title);
+            if ($file === null) {
+                Response::json(503, ['error' => 'The PDF could not be made right now. Please try again.']);
+                return;
+            }
+            Response::send(200, $file, self::download('application/pdf', Export::fileName($title, $time, 'pdf')));
+        } finally {
+            $limits->release($key, $lock);
+        }
+    }
+
+    /** @return array<string, string> */
+    private static function download(string $type, string $name): array
+    {
+        $ascii = (string) preg_replace('/[^A-Za-z0-9 ._()-]+/', '_', $name);
+        return [
+            'Content-Type' => $type,
+            'Content-Disposition' => 'attachment; filename="' . $ascii . '"; filename*=UTF-8\'\'' . rawurlencode($name),
+            'Content-Security-Policy' => "sandbox; default-src 'none'",
+            'Cache-Control' => 'no-store',
+        ];
     }
 
     /**

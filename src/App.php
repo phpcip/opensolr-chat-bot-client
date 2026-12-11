@@ -12,18 +12,20 @@ use Opensolr\ChatBot\Http\Response;
 
 /**
  * The chat bot mounted on one URL path: config: data_dir, base_path, optional trusted_proxies (IPs or CIDRs whose
- * X-Forwarded-For and X-Forwarded-Proto are believed).
+ * X-Forwarded-For and X-Forwarded-Proto are believed), optional wkhtmltopdf (the path of the program that makes the PDF
+ * of a conversation; without it a conversation is exported as HTML only).
  */
 final class App
 {
     private const ADMIN_ROUTES = ['/admin', '/admin/gate', '/admin/login', '/admin/logout', '/admin/test', '/admin/stats', '/admin/history', '/admin/delete', '/admin/sso'];
     /** The routes a hosted chat answers for the pages of its allowed domains */
-    private const CROSS_SITE_ROUTES = ['/config', '/chat', '/feedback', '/click'];
+    private const CROSS_SITE_ROUTES = ['/config', '/chat', '/feedback', '/click', '/export'];
 
     private string $dataDir;
     private string $basePath;
     /** @var list<string> */
     private array $trustedProxies;
+    private string $wkhtmltopdf;
     private ?string $configError = null;
     private ?Store $store = null;
     private ?Settings $settings = null;
@@ -34,7 +36,7 @@ final class App
      * A hosted chat (config hosted): its host gives the account (email, API key, index), the public origin of its
      * URLs and the check of a one-time sign-in token; the admin has no password and no captcha.
      *
-     * @param array{data_dir?: string, base_path?: string, trusted_proxies?: list<string>, hosted?: array{account: array<string, string>, public_url: string, sso: callable(string): bool, extra_hosts?: list<string>}} $config
+     * @param array{data_dir?: string, base_path?: string, trusted_proxies?: list<string>, wkhtmltopdf?: string, hosted?: array{account: array<string, string>, public_url: string, sso: callable(string): bool, extra_hosts?: list<string>}} $config
      */
     public function __construct(array $config)
     {
@@ -42,6 +44,7 @@ final class App
         $base = '/' . trim((string) ($config['base_path'] ?? ''), '/');
         $this->basePath = $base === '/' ? '' : $base;
         $this->trustedProxies = array_values(array_filter(array_map('strval', (array) ($config['trusted_proxies'] ?? [])), static fn (string $p): bool => $p !== ''));
+        $this->wkhtmltopdf = trim((string) ($config['wkhtmltopdf'] ?? ''));
         if (isset($config['hosted'])) {
             $h = $config['hosted'];
             $url = rtrim((string) ($h['public_url'] ?? ''), '/');
@@ -115,7 +118,8 @@ final class App
                 (new Logo($this->store()))->serve($request);
             } else {
                 $route === '/config' ? $public->config($this->settings(), new Logo($this->store()), AccountTools::available($this->store(),
-                    new OpensolrApi($this->settings()->str('opensolr_email'), $this->settings()->str('opensolr_api_key'), $this->settings()->str('index_name'))))
+                    new OpensolrApi($this->settings()->str('opensolr_email'), $this->settings()->str('opensolr_api_key'), $this->settings()->str('index_name'))),
+                    $this->wkhtmltopdf !== '' && is_file($this->wkhtmltopdf) && is_executable($this->wkhtmltopdf))
                     : $public->widget(ltrim($route, '/'));
             }
             return;
@@ -134,6 +138,14 @@ final class App
                 return;
             }
             $public->report($route, new Journal($this->store(), $this->settings()->str('timezone')), $hosts);
+            return;
+        }
+        if ($route === '/export') {
+            if ($method !== 'POST') {
+                Response::json(405, ['error' => 'method_not_allowed'], ['Allow' => 'POST']);
+                return;
+            }
+            $public->export($this->settings(), new Limits($this->store()), $this->hosted !== null ? $this->settings()->allowedHosts() : null, $this->wkhtmltopdf);
             return;
         }
         if ($route === '/chat') {
